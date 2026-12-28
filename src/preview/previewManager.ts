@@ -59,6 +59,8 @@ export class PreviewManager implements vscode.Disposable {
   private reading: ReadingConfig = getReadingConfig();
   private renderer = createRenderer(this.config);
   private systemColorScheme: 'light' | 'dark' = 'light';
+  /** Where a followed link starts the document, once. */
+  private startLine: number | undefined;
   private updateTimer: ReturnType<typeof setTimeout> | undefined;
   /** Ignore editor scroll events caused by our own revealRange until then. */
   private editorScrollDelay = 0;
@@ -90,6 +92,11 @@ export class PreviewManager implements vscode.Disposable {
     private readonly positions?: vscode.Memento,
     /** The last version of each document read, to show what changed since (folio.changes.baseline). */
     private readonly snapshots?: SnapshotStore,
+    /**
+     * A reader tab: it stays on its own document instead of following the
+     * active editor, and this opens other Markdown files in tabs of their own.
+     */
+    private readonly openInReader?: (uri: vscode.Uri, line: number, column?: vscode.ViewColumn) => Promise<void>,
   ) {
     this.disposables.push(
       this.sourceHighlight,
@@ -100,7 +107,7 @@ export class PreviewManager implements vscode.Disposable {
         }
       }),
       vscode.window.onDidChangeActiveTextEditor((editor) => {
-        if (editor && this.panel && isMarkdownDocument(editor.document)) {
+        if (editor && this.panel && !this.openInReader && isMarkdownDocument(editor.document)) {
           if (!this.isSource(editor.document.uri)) {
             this.retarget(editor.document.uri);
           }
@@ -212,16 +219,18 @@ export class PreviewManager implements vscode.Disposable {
 
   /**
    * Take over a panel VS Code created: the reader tab ("Open With… › Folio
-   * Reader"). There is one preview at a time, so an earlier one is closed.
+   * Reader"). Each reader tab has a manager of its own (see readerTabs.ts).
    */
-  adopt(panel: vscode.WebviewPanel, uri: vscode.Uri): void {
-    const previous = this.panel;
-    if (previous && previous !== panel) {
-      this.onPanelDisposed();
-      previous.dispose();
-    }
+  adopt(panel: vscode.WebviewPanel, uri: vscode.Uri, line?: number): void {
+    this.startLine = line;
     panel.webview.options = { enableScripts: true, localResourceRoots: this.localResourceRoots(uri) };
     this.attach(panel, uri);
+  }
+
+  /** Scroll the document already shown to a line. */
+  goToLine(line: number): void {
+    this.startLine = line;
+    void this.sendContent(false);
   }
 
   private attach(panel: vscode.WebviewPanel, uri: vscode.Uri): void {
@@ -423,6 +432,10 @@ export class PreviewManager implements vscode.Disposable {
     // Without an editor to follow, reopen where the user stopped reading.
     if (!preserveScroll && getReadingConfig().resume && (!editor || !this.config.scrollSync)) {
       line = this.readingPosition(uri) ?? line;
+    }
+    if (!preserveScroll && this.startLine !== undefined) {
+      line = this.startLine;
+      this.startLine = undefined;
     }
     this.post({
       type: 'update',
@@ -780,6 +793,10 @@ export class PreviewManager implements vscode.Disposable {
   private async openMarkdown(target: vscode.Uri, lineOf: (text: string) => number): Promise<void> {
     const document = await vscode.workspace.openTextDocument(target);
     const line = Math.min(Math.max(0, lineOf(document.getText())), document.lineCount - 1);
+    if (this.openInReader) {
+      await this.openInReader(target, line, this.panel?.viewColumn);
+      return;
+    }
     const column = this.sourceEditor()?.viewColumn ?? vscode.ViewColumn.One;
     await vscode.window.showTextDocument(document, {
       viewColumn: column,

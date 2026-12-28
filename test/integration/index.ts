@@ -590,13 +590,60 @@ function defineTests(): void {
           .flatMap((group) => group.tabs)
           .filter((tab) => tab.input instanceof vscode.TabInputCustom && tab.input.viewType === 'folio.reader');
       try {
-        const ready = waitForMessage(api, (message) => message.type === 'ready');
-        await vscode.commands.executeCommand('vscode.openWith', uri, 'folio.reader');
-        await ready;
-        assert.equal(api.preview.webviewPanel?.viewType, 'folio.reader', 'the reader tab is the preview');
-        assert.equal(api.preview.activeSourceUri?.toString(), uri.toString());
-        assert.equal(readerTabs().length, 1);
-        assert.equal(previewTabs().length, 0, 'one preview at a time');
+        const previews = previewTabs().length;
+        const shown = () => api.readers.previews.map((reader) => reader.activeSourceUri?.toString());
+        await vscode.commands.executeCommand('vscode.openWith', uri, 'folio.reader', { preview: false });
+        await until(() => api.readers.active?.activeSourceUri?.toString() === uri.toString(), 'the reader opens');
+        assert.equal(api.readers.active?.webviewPanel?.viewType, 'folio.reader');
+        assert.equal(previewTabs().length, previews, 'the preview beside the editor stays');
+
+        // A second document gets a tab of its own, and the first one stays.
+        const second = fixture('demo.md');
+        await vscode.commands.executeCommand('vscode.openWith', second, 'folio.reader', { preview: false });
+        await until(() => api.readers.active?.activeSourceUri?.toString() === second.toString(), 'the second reader opens');
+        assert.deepEqual(shown().sort(), [uri.toString(), second.toString()].sort());
+        assert.equal(readerTabs().length, 2, 'both tabs are open');
+
+        // Each shows its own document, also when a text editor gets the focus.
+        const first = api.readers.previews.find((reader) => reader.activeSourceUri?.toString() === uri.toString())!;
+        const other = api.readers.previews.find((reader) => reader !== first)!;
+        const updates: string[] = [];
+        for (const reader of [first, other]) {
+          const post = (reader as any).post.bind(reader);
+          (reader as any).post = (message: HostMessage) => {
+            if (message.type === 'update') {
+              updates.push(message.sourceUri);
+            }
+            post(message);
+          };
+        }
+        await vscode.window.showTextDocument(fixture('sample.md'), { viewColumn: vscode.ViewColumn.One, preview: false });
+        assert.equal(first.activeSourceUri?.toString(), uri.toString(), 'a reader does not follow the editor');
+        const edited = await vscode.workspace.openTextDocument(uri);
+        const edit = new vscode.WorkspaceEdit();
+        edit.insert(uri, new vscode.Position(0, 0), 'x');
+        await vscode.workspace.applyEdit(edit);
+        await until(() => updates.length > 0, 'the changed document is updated');
+        assert.deepEqual([...new Set(updates)], [uri.toString()], 'and only that one');
+        const undo = new vscode.WorkspaceEdit();
+        undo.delete(uri, new vscode.Range(0, 0, 0, 1));
+        await vscode.workspace.applyEdit(undo);
+        await edited.save();
+
+        // A link opens in a reader tab too: a new one, or the one it has.
+        (first as any).onMessage({ type: 'openLink', href: 'sample.md#L5' });
+        await until(() => api.readers.active?.activeSourceUri?.toString() === fixture('sample.md').toString(), 'the link opens a reader');
+        assert.equal(readerTabs().length, 3);
+        (first as any).onMessage({ type: 'openLink', href: 'demo.md#L3' });
+        await until(() => !!other.webviewPanel?.active, 'the open tab is shown');
+        assert.equal(readerTabs().length, 3, 'without another one');
+
+        // Closing a tab leaves the others.
+        const closing = readerTabs().find((tab) => (tab.input as vscode.TabInputCustom).uri.toString() === second.toString())!;
+        await vscode.window.tabGroups.close(closing);
+        await until(() => api.readers.previews.length === 2, 'its preview is released');
+        assert.equal(first.activeSourceUri?.toString(), uri.toString());
+        assert.ok(first.webviewPanel, 'the first tab still has its preview');
 
         await vscode.commands.executeCommand('folio.openSource', uri);
         await until(() => vscode.window.activeTextEditor?.document.uri.toString() === uri.toString(), 'the source opens');
