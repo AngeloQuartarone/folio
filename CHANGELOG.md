@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Several Folio Reader tabs can be open at once, each with its own document,
+  notes and translation. Opening another document no longer closes the first
+  one, and links to Markdown files open in reader tabs of their own.
+
 ## 0.3.0 (2026-11-02)
 
 - Zoom and pan Mermaid diagrams: over a diagram, `Ctrl`/`Cmd` + wheel (or a

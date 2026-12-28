@@ -6,17 +6,17 @@
  */
 import * as vscode from 'vscode';
 import { SECTION } from '../config';
-import type { PreviewManager } from './previewManager';
+import type { ReaderTabs } from './readerTabs';
 
 export const READER_VIEW_TYPE = 'folio.reader';
 const PATTERNS = ['*.md', '*.markdown'];
 
-export function registerReader(preview: PreviewManager): vscode.Disposable {
+export function registerReader(readers: ReaderTabs): vscode.Disposable {
   return vscode.Disposable.from(
     vscode.window.registerCustomEditorProvider(
       READER_VIEW_TYPE,
       {
-        resolveCustomTextEditor: (document, panel) => preview.adopt(panel, document.uri),
+        resolveCustomTextEditor: (document, panel) => readers.open(panel, document.uri),
       },
       {
         webviewOptions: { enableFindWidget: true, retainContextWhenHidden: true },

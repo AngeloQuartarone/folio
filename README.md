@@ -109,7 +109,8 @@ It is an independent project derived from
   tab, without the text editor: **Open With… › Folio Reader**, *Folio: Open
   in Reader*, or the explorer's context menu. **Open Source** in its title
   bar opens the text. Set `folio.openInReader` to open every Markdown file
-  this way (off by default).
+  this way (off by default). Each document has a tab of its own, and any
+  number can be open; links to other Markdown files open in tabs too.
 
 ### Working with the document
 
@@ -399,7 +400,8 @@ task rebuilds on change).
   5 MB larger in that case).
 - Scripts inside the Markdown never run: the preview and the exports use a
   strict Content Security Policy, and raw HTML is sanitized in the preview.
-- Only one preview panel at a time (it follows the active Markdown editor).
+- Only one preview panel beside the editor at a time (it follows the active
+  Markdown editor). Folio Reader tabs have no such limit.
 - A note whose text was deleted from the document is listed as not found.
   Notes in the document are one line each; if two people add notes to the
   same file at the same time, Git may ask to merge those lines. A plain

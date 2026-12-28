@@ -13,6 +13,7 @@ import { NotesController } from './notes/notesController';
 import { OutlineFit } from './preview/outlineFit';
 import { READER_VIEW_TYPE, registerReader, syncEditorAssociations } from './preview/reader';
 import { PreviewManager, isMarkdownDocument } from './preview/previewManager';
+import { ReaderTabs } from './preview/readerTabs';
 import { WebviewMessage } from './messages';
 import { isKnownSetting, pathSetting, validSetting } from './settingsView';
 import { CODE_BLOCK_THEMES, PREVIEW_THEMES, PREVIEW_THEME_LABELS } from './themes';
@@ -21,7 +22,9 @@ import { SUPPORTED_LANGUAGES } from './translation/offline/registry';
 import { TranslationController } from './translation/translationController';
 
 export interface ExtensionApi {
+  /** The preview that follows the active editor. */
   preview: PreviewManager;
+  readers: ReaderTabs;
   translation: TranslationController;
   notes: NotesController;
 }
@@ -29,15 +32,22 @@ export interface ExtensionApi {
 export function activate(context: vscode.ExtensionContext): ExtensionApi {
   migrateLegacyModels(context);
   void migrateLegacySettings(context);
-  const preview = new PreviewManager(
-    context.extensionUri,
-    context.workspaceState,
-    new SnapshotStore(vscode.Uri.joinPath(context.globalStorageUri, 'snapshots').fsPath),
-  );
+  const snapshots = new SnapshotStore(vscode.Uri.joinPath(context.globalStorageUri, 'snapshots').fsPath);
+  const preview = new PreviewManager(context.extensionUri, context.workspaceState, snapshots);
   const translation = new TranslationController(context, preview);
   const notes = new NotesController(preview);
   new OutlineFit(preview);
-  context.subscriptions.push(registerReader(preview));
+  const readers = new ReaderTabs((openInReader) => {
+    const reader = new PreviewManager(context.extensionUri, context.workspaceState, snapshots, openInReader);
+    const parts = [reader, new TranslationController(context, reader), new NotesController(reader)];
+    new OutlineFit(reader);
+    reader.onDidReceiveMessage((message) => void onSettingsMessage(message, context.extension.id));
+    return { preview: reader, dispose: () => parts.forEach((part) => part.dispose()) };
+  });
+  /** The preview a command is for: the one with the focus, else the one used last. */
+  const current = (): PreviewManager =>
+    preview.webviewPanel?.active ? preview : (readers.active ?? preview);
+  context.subscriptions.push(registerReader(readers), readers);
   if (vscode.workspace.getConfiguration(SECTION).get<boolean>('openInReader', false)) {
     void syncEditorAssociations();
   }
@@ -77,19 +87,22 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     }
   });
 
-  command('syncPreview', () => preview.syncToEditor());
+  command('syncPreview', () => {
+    preview.syncToEditor();
+    readers.previews.forEach((reader) => reader.syncToEditor());
+  });
 
   command('toggleFocusMode', () => {
-    if (preview.webviewPanel) {
-      preview.postMessage({ type: 'toggleFocusMode' });
+    if (current().webviewPanel) {
+      current().postMessage({ type: 'toggleFocusMode' });
     } else {
       void vscode.window.showInformationMessage('Open the Folio preview first.');
     }
   });
 
   command('addNote', () => {
-    if (preview.webviewPanel) {
-      preview.postMessage({ type: 'addNote' });
+    if (current().webviewPanel) {
+      current().postMessage({ type: 'addNote' });
     } else {
       void vscode.window.showInformationMessage('Open the Folio preview first.');
     }
@@ -98,15 +111,15 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
   // One pixel at a time, within the setting's range; reset goes back to the default.
   const changeTextSize = async (change: 1 | -1 | 0) => {
     const config = vscode.workspace.getConfiguration(SECTION);
-    const current = clampFontSize(config.get<number>('reading.fontSize', FONT_SIZE.default));
-    const size = change === 0 ? undefined : clampFontSize(current + change);
-    if (size === current) {
+    const before = clampFontSize(config.get<number>('reading.fontSize', FONT_SIZE.default));
+    const size = change === 0 ? undefined : clampFontSize(before + change);
+    if (size === before) {
       void vscode.window.setStatusBarMessage(`Text size ${size} px — the ${change > 0 ? 'largest' : 'smallest'}`, 2000);
       return;
     }
     await config.update('reading.fontSize', size, vscode.ConfigurationTarget.Global);
     // The preview says it itself.
-    if (!preview.webviewPanel) {
+    if (!current().webviewPanel) {
       void vscode.window.setStatusBarMessage(`Text size ${size ?? FONT_SIZE.default} px`, 2000);
     }
   };
@@ -123,7 +136,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
   });
 
   command('openSource', (uri?: vscode.Uri) => {
-    const target = uri instanceof vscode.Uri ? uri : preview.activeSourceUri;
+    const target = uri instanceof vscode.Uri ? uri : current().activeSourceUri;
     if (target) {
       void vscode.commands.executeCommand('vscode.openWith', target, 'default');
     }
@@ -145,18 +158,18 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
   );
 
   command('exportPdf', (uri?: vscode.Uri) =>
-    exportDocument(context, markdownUri(uri, preview.activeSourceUri), 'pdf'),
+    exportDocument(context, markdownUri(uri, current().activeSourceUri), 'pdf'),
   );
 
   command('exportHtml', (uri?: vscode.Uri) =>
-    exportDocument(context, markdownUri(uri, preview.activeSourceUri), 'html'),
+    exportDocument(context, markdownUri(uri, current().activeSourceUri), 'html'),
   );
 
   command('manageOfflineLanguages', () => translation.manageLanguages());
 
   // Translate the whole document in the preview (again: show the original only).
   command('translateDocument', async (uri?: vscode.Uri) => {
-    if (!preview.webviewPanel) {
+    if (!current().webviewPanel) {
       const target = markdownUri(uri);
       if (!target) {
         return;
@@ -167,10 +180,10 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
       preview.show(target, vscode.ViewColumn.Beside, true);
       await ready;
     }
-    preview.postMessage({ type: 'toggleDocumentTranslation' });
+    current().postMessage({ type: 'toggleDocumentTranslation' });
   });
 
-  command('copyNotesForAI', (uri?: vscode.Uri) => notes.copyForAI(markdownUri(uri, preview.activeSourceUri)));
+  command('copyNotesForAI', (uri?: vscode.Uri) => notes.copyForAI(markdownUri(uri, current().activeSourceUri)));
 
   command('toggleTranslation', async () => {
     const config = vscode.workspace.getConfiguration(SECTION);
@@ -197,7 +210,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
 
   preview.onDidReceiveMessage((message) => void onSettingsMessage(message, context.extension.id));
 
-  return { preview, translation, notes };
+  return { preview, readers, translation, notes };
 }
 
 /**
